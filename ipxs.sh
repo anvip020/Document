@@ -129,6 +129,45 @@ add_members() {  # $1=组名，支持 1,2 多选
     apply
 }
 
+show_status() {
+    local sep="────────────────────────────────────────────"
+    local stats n=16 type a b t g ip found
+    stats=$(tc -s class show dev "$WAN_IF")
+
+    traffic() {     # $1=方向名称 $2=编号
+        local id bytes drop
+        id="1:$(printf '%x' "$2")"
+        read -r bytes drop < <(awk -v id="$id" '
+            $1=="class" {cur=$3}
+            $1=="Sent" && cur==id {print $2, $7+0; exit}' <<< "$stats")
+        if [[ -n $bytes ]]; then
+            echo "  $1：$(numfmt --to=iec --suffix=B "$bytes")，丢包 $drop"
+        else
+            echo "  $1：规则未生效（请选 9 重新应用）"
+        fi
+    }
+
+    # 按配置文件顺序编号，与 apply 保持一致
+    while IFS='|' read -r type a b; do
+        case "$type" in
+            single) echo "$sep"; echo "【独立限速】$a    上下行各 ${b} Mbps" ;;
+            group)
+                echo "$sep"; echo "【共享组】$a    上下行各 ${b} Mbps（组内共享）"
+                found=0
+                while IFS='|' read -r t g ip; do
+                    [[ $t == gip && $g == "$a" ]] && { echo "  成员：$ip"; found=1; }
+                done < "$CONF"
+                (( found )) || echo "  成员：（无）" ;;
+            *) continue ;;
+        esac
+        traffic "上行" $n
+        traffic "下行" $((n+1))
+        n=$((n+2))
+    done < "$CONF"
+
+    if (( n == 16 )); then echo "还没有任何限速规则"; else echo "$sep"; fi
+}
+
 menu() {
     local c r g
     while true; do
@@ -149,7 +188,7 @@ menu() {
             6) pick_line gip && { del_line "gip|$A|$B"; apply; } ;;
             7) pick_line group && read -rp "新 Mbps：" r && valid_rate "$r" &&
                    { del_line "group|$A|"; echo "group|$A|$r" >> "$CONF"; apply; } ;;
-            8) cat "$CONF"; tc -s class show dev "$WAN_IF"; nft list table ip $TABLE ;;
+            8) show_status ;;
             9) apply ;;
             0) exit 0 ;;
         esac
